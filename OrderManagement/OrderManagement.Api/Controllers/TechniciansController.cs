@@ -1,0 +1,62 @@
+using Microsoft.AspNetCore.Mvc;
+using OrderManagement.Application.Abstractions;
+using OrderManagement.Application.DTOs;
+using OrderManagement.Application.QueryParameters;
+
+namespace OrderManagement.Api.Controllers
+{
+    [Route("api/[controller]")]
+    [ApiController]
+    public class TechniciansController(ITechnicianService technicianService) : ControllerBase
+    {
+        [HttpGet]
+        public async Task<ActionResult<IReadOnlyList<TechnicianResponse>>> GetAll(CancellationToken ct)
+            => Ok(await technicianService.GetAllAsync(ct));
+
+        [HttpGet("{id:guid}")]
+        public async Task<ActionResult<TechnicianResponse>> GetById(Guid id, CancellationToken ct)
+        {
+            var item = await technicianService.GetByIdAsync(id, ct);
+            return item is null ? NotFound() : Ok(item);
+        }
+
+        [HttpGet("paged")]
+        public async Task<ActionResult<PagedResult<TechnicianResponse>>> GetPaged(
+            [FromQuery] TechnicianQueryParameters query,
+            CancellationToken ct)
+            => Ok(await technicianService.GetPagedAsync(query, ct));
+
+        [HttpPost]
+        public async Task<ActionResult<TechnicianResponse>> Create(
+            [FromBody] CreateTechnicianRequest request,
+            CancellationToken ct)
+        {
+            var created = await technicianService.CreateAsync(request, ct);
+            return CreatedAtAction(nameof(GetById), new { id = created.Id }, created);
+        }
+
+        [HttpPut("{id:guid}")]
+        public async Task<ActionResult<TechnicianResponse>> Update(
+            Guid id,
+            [FromBody] UpdateTechnicianRequest request,
+            CancellationToken ct)
+        {
+            var updated = await technicianService.UpdateAsync(id, request, ct);
+            return updated is null ? NotFound() : Ok(updated);
+        }
+
+        [HttpPatch("{id:guid}/status")]
+        public async Task<ActionResult<TechnicianResponse>> UpdateStatus(
+            Guid id,
+            [FromBody] UpdateTechnicianStatusRequest request,
+            CancellationToken ct)
+        {
+            var updated = await technicianService.UpdateStatusAsync(id, request.Status, ct);
+            return updated is null ? NotFound() : Ok(updated);
+        }
+
+        [HttpDelete("{id:guid}")]
+        public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+            => await technicianService.DeleteAsync(id, ct) ? NoContent() : NotFound();
+    }
+}

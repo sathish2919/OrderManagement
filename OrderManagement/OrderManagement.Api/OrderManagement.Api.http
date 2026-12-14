@@ -1,0 +1,52 @@
+@OrderManagement.Api_HostAddress = http://localhost:5124
+@TechnicianId = 00000000-0000-0000-0000-000000000000
+
+GET {{OrderManagement.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
+
+GET {{OrderManagement.Api_HostAddress}}/api/technicians
+Accept: application/json
+
+###
+
+GET {{OrderManagement.Api_HostAddress}}/api/technicians/paged?Status=Available&PageNumber=1&PageSize=10
+Accept: application/json
+
+###
+
+GET {{OrderManagement.Api_HostAddress}}/api/technicians/{{TechnicianId}}
+Accept: application/json
+
+###
+
+POST {{OrderManagement.Api_HostAddress}}/api/technicians
+Content-Type: application/json
+
+{
+  "fullName": "Alex Smith",
+  "email": "alex.smith@example.com",
+  "specialty": "Electrical"
+}
+
+###
+
+# Set TechnicianId to the ID returned by POST before running PUT, GET by ID, or DELETE.
+# Status: 0 = Available, 1 = Busy, 2 = Inactive.
+# To mark an inactive technician busy, first update their status to Available.
+PUT {{OrderManagement.Api_HostAddress}}/api/technicians/{{TechnicianId}}
+Content-Type: application/json
+
+{
+  "fullName": "Alex Smith",
+  "email": "alex.smith@example.com",
+  "specialty": "Electrical",
+  "status": 1
+}
+
+###
+
+DELETE {{OrderManagement.Api_HostAddress}}/api/technicians/{{TechnicianId}}
+
+###

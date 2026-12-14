@@ -1,0 +1,16 @@
+# Build output
+**/bin/
+**/obj/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# Local configuration and secrets
+**/appsettings.Local.json
+**/secrets.json
+
+# Local tooling and session artifacts
+session-state/
+**/.database-initialization/
