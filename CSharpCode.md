@@ -1,6 +1,154 @@
 # C# Source Code
 
-Complete contents of the repository's tracked C# files.
+Complete contents of the C# source files in the current workspace. Original source files remain in place.
+
+## OrderManagement.TestSuite/OrderManagement.Tests/Api/DevelopmentTokenIssuerTests.cs
+
+````csharp
+using System.IdentityModel.Tokens.Jwt;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using NSubstitute;
+using OrderManagement.Api.Authentication;
+
+namespace OrderManagement.Tests.Api;
+
+public sealed class DevelopmentTokenIssuerTests
+{
+    private static IConfiguration Configuration(string? key = "a-test-signing-key-with-at-least-32-bytes", string? lifetime = "15") =>
+        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["JwtSettings:SecretKey"] = key,
+            ["JwtSettings:ValidIssuer"] = "test-issuer",
+            ["JwtSettings:ValidAudience"] = "test-audience",
+            ["JwtSettings:TokenLifetimeInMinutes"] = lifetime
+        }).Build();
+
+    private static IHostEnvironment Environment(string name)
+    {
+        var environment = Substitute.For<IHostEnvironment>();
+        environment.EnvironmentName.Returns(name);
+        return environment;
+    }
+
+    [Fact]
+    public void CreateToken_UsesConfiguredClaimsAndLifetime()
+    {
+        var token = new JwtSecurityTokenHandler().ReadJwtToken(
+            DevelopmentTokenIssuer.CreateToken(Configuration(), Environment(Environments.Development)));
+
+        Assert.Equal("test-issuer", token.Issuer);
+        Assert.Equal("test-audience", Assert.Single(token.Audiences));
+        Assert.Equal("local-development", token.Subject);
+        Assert.Equal(TimeSpan.FromMinutes(15), token.ValidTo - token.ValidFrom);
+        Assert.Equal("HS256", token.Header.Alg);
+    }
+
+    [Fact]
+    public void CreateToken_RejectsProductionEnvironment()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            DevelopmentTokenIssuer.CreateToken(Configuration(), Environment(Environments.Production)));
+        Assert.Contains("Development environment", error.Message);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("short")]
+    [InlineData("<development-only-signing-key>")]
+    public void CreateToken_RejectsMissingOrUnsafeKey(string? key)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            DevelopmentTokenIssuer.CreateToken(Configuration(key), Environment(Environments.Development)));
+        Assert.Contains("SecretKey", error.Message);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1441")]
+    public void CreateToken_RejectsInvalidLifetime(string lifetime)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            DevelopmentTokenIssuer.CreateToken(Configuration(lifetime: lifetime), Environment(Environments.Development)));
+        Assert.Contains("TokenLifetimeInMinutes", error.Message);
+    }
+}
+````
+
+## OrderManagement.TestSuite/OrderManagement.Tests/Api/TechnicianAuthorizationTests.cs
+
+````csharp
+using System.Net;
+using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using NSubstitute;
+using OrderManagement.Api.Authentication;
+using OrderManagement.Api.Controllers;
+using OrderManagement.Api.Extensions;
+using OrderManagement.Application.Abstractions;
+
+namespace OrderManagement.Tests.Api;
+
+public sealed class TechnicianAuthorizationTests
+{
+    [Fact]
+    public async Task Delete_RequiresValidBearerTokenBeforeCallingService()
+    {
+        const string issuer = "test-issuer";
+        const string audience = "test-audience";
+        const string key = "a-test-signing-key-with-at-least-32-bytes";
+        var id = Guid.NewGuid();
+        var service = Substitute.For<ITechnicianService>();
+        service.DeleteAsync(id, Arg.Any<CancellationToken>()).Returns(true);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["JwtSettings:SecretKey"] = key,
+            ["JwtSettings:ValidIssuer"] = issuer,
+            ["JwtSettings:ValidAudience"] = audience
+        });
+        builder.Services.AddControllers().AddApplicationPart(typeof(TechniciansController).Assembly);
+        builder.Services.AddSingleton(service);
+        builder.Services.ConfigureJWTAuthentication(builder.Configuration);
+        builder.Services.AddAuthorization();
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        var server = app.Services.GetRequiredService<IServer>();
+        var address = Assert.Single(server.Features.Get<IServerAddressesFeature>()!.Addresses);
+        using var client = new HttpClient { BaseAddress = new Uri(address) };
+        var path = $"/api/technicians/{id}";
+
+        using var anonymous = await client.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "invalid-token");
+        using var invalid = await client.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+        await service.DidNotReceive().DeleteAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+
+        var development = Substitute.For<IHostEnvironment>();
+        development.EnvironmentName.Returns(Environments.Development);
+        var token = DevelopmentTokenIssuer.CreateToken(builder.Configuration, development);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var authorized = await client.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.NoContent, authorized.StatusCode);
+        await service.Received(1).DeleteAsync(id, Arg.Any<CancellationToken>());
+    }
+}
+````
 
 ## OrderManagement.TestSuite/OrderManagement.Tests/Api/TechniciansControllerTests.cs
 
@@ -214,7 +362,7 @@ public sealed class TechnicianServiceTests
         var service = CreateService(database.Context);
         await service.CreateAsync(new CreateTechnicianRequest("Sam Lee", "sam@example.com", null));
 
-        var exception = await Assert.ThrowsAsync<DomainException>(() =>
+        var exception = await Assert.ThrowsAsync<ConflictException>(() =>
             service.CreateAsync(new CreateTechnicianRequest("Alex Doe", " SAM@EXAMPLE.COM ", null)));
 
         Assert.Contains("already exists", exception.Message);
@@ -247,7 +395,7 @@ public sealed class TechnicianServiceTests
         Assert.Equal("Electrical", updated.Specialty);
         Assert.NotNull(updated.UpdatedAt);
 
-        await Assert.ThrowsAsync<DomainException>(() => service.UpdateAsync(first.Id,
+        await Assert.ThrowsAsync<ConflictException>(() => service.UpdateAsync(first.Id,
             new UpdateTechnicianRequest("Sam Lee", second.Email, null, TechnicianStatus.Available)));
     }
 
@@ -936,6 +1084,40 @@ public sealed class DatabaseInitializationTests : IDisposable
 }
 ````
 
+## OrderManagement.TestSuite/OrderManagement.Tests/Infrastructure/DatabaseSeederTests.cs
+
+````csharp
+using Microsoft.EntityFrameworkCore;
+using OrderManagement.Infrastructure.Persistence;
+using OrderManagement.Tests.TestSupport;
+
+namespace OrderManagement.Tests.Infrastructure;
+
+public sealed class DatabaseSeederTests
+{
+    [Fact]
+    public async Task SeedAsync_CreatesTwentyTechniciansAndFiftyWorkOrdersWithDistinctAssignments_AndIsIdempotent()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+
+        await DatabaseSeeder.SeedAsync(database.Context);
+
+        Assert.Equal(20, await database.Context.Technicians.CountAsync());
+        Assert.Equal(50, await database.Context.WorkOrders.CountAsync());
+        Assert.True(await database.Context.WorkOrders
+            .Where(x => x.TechnicianId.HasValue)
+            .Select(x => x.TechnicianId)
+            .Distinct()
+            .CountAsync() >= 15);
+
+        await DatabaseSeeder.SeedAsync(database.Context);
+
+        Assert.Equal(20, await database.Context.Technicians.CountAsync());
+        Assert.Equal(50, await database.Context.WorkOrders.CountAsync());
+    }
+}
+````
+
 ## OrderManagement.TestSuite/OrderManagement.Tests/Infrastructure/RepositoryTests.cs
 
 ````csharp
@@ -1063,9 +1245,63 @@ internal sealed class TestDatabase : IAsyncDisposable
 }
 ````
 
+## OrderManagement/OrderManagement.Api/Authentication/DevelopmentTokenIssuer.cs
+
+````csharp
+using Microsoft.IdentityModel.Tokens;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
+
+namespace OrderManagement.Api.Authentication;
+
+public static class DevelopmentTokenIssuer
+{
+    public static string CreateToken(
+        IConfiguration configuration,
+        IHostEnvironment environment,
+        string role = "Admin")
+    {
+        if (!environment.IsDevelopment())
+            throw new InvalidOperationException("Development tokens can only be created in the Development environment.");
+
+        var jwtSettings = configuration.GetSection("JwtSettings");
+        var secretKey = jwtSettings["SecretKey"]
+            ?? throw new InvalidOperationException("JwtSettings:SecretKey is not configured.");
+        var issuer = jwtSettings["ValidIssuer"]
+            ?? throw new InvalidOperationException("JwtSettings:ValidIssuer is not configured.");
+        var audience = jwtSettings["ValidAudience"]
+            ?? throw new InvalidOperationException("JwtSettings:ValidAudience is not configured.");
+
+        var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey));
+        var credentials = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256);
+
+        var claims = new List<Claim>
+        {
+            new(JwtRegisteredClaimNames.Sub, "dev-user"),
+            new(JwtRegisteredClaimNames.Name, "Local Developer"),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
+        };
+
+        if (!string.IsNullOrWhiteSpace(role))
+            claims.Add(new Claim(ClaimTypes.Role, role));
+
+        var token = new JwtSecurityToken(
+            issuer: issuer,
+            audience: audience,
+            claims: claims,
+            expires: DateTime.UtcNow.AddMinutes(60),
+            signingCredentials: credentials);
+
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+}
+````
+
 ## OrderManagement/OrderManagement.Api/Controllers/TechniciansController.cs
 
 ````csharp
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
@@ -1075,6 +1311,7 @@ namespace OrderManagement.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Produces("application/json")]
     public class TechniciansController(ITechnicianService technicianService) : ControllerBase
     {
         [HttpGet]
@@ -1082,6 +1319,8 @@ namespace OrderManagement.Api.Controllers
             => Ok(await technicianService.GetAllAsync(ct));
 
         [HttpGet("{id:guid}")]
+        [ProducesResponseType(typeof(TechnicianResponse), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
         public async Task<ActionResult<TechnicianResponse>> GetById(Guid id, CancellationToken ct)
         {
             var item = await technicianService.GetByIdAsync(id, ct);
@@ -1095,6 +1334,9 @@ namespace OrderManagement.Api.Controllers
             => Ok(await technicianService.GetPagedAsync(query, ct));
 
         [HttpPost]
+        [ProducesResponseType(typeof(TechnicianResponse), StatusCodes.Status201Created)]
+        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
         public async Task<ActionResult<TechnicianResponse>> Create(
             [FromBody] CreateTechnicianRequest request,
             CancellationToken ct)
@@ -1123,6 +1365,7 @@ namespace OrderManagement.Api.Controllers
             return updated is null ? NotFound() : Ok(updated);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpDelete("{id:guid}")]
         public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
             => await technicianService.DeleteAsync(id, ct) ? NoContent() : NotFound();
@@ -1133,6 +1376,7 @@ namespace OrderManagement.Api.Controllers
 ## OrderManagement/OrderManagement.Api/Controllers/WorkOrdersController.cs
 
 ````csharp
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
@@ -1197,9 +1441,77 @@ namespace OrderManagement.Api.Controllers
             return updated is null ? NotFound() : Ok(updated);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpDelete("{id:guid}")]
         public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
             => await workOrderService.DeleteAsync(id, ct) ? NoContent() : NotFound();
+    }
+}
+````
+
+## OrderManagement/OrderManagement.Api/Extensions/ServiceExtensions.cs
+
+````csharp
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using OrderManagement.Api.Middleware;
+using OrderManagement.Application;
+using OrderManagement.Infrastructure;
+
+namespace OrderManagement.Api.Extensions
+{
+    public static class ServiceExtensions
+    {
+        public const string CorsPolicy = "CorsPolicy";
+        public static IServiceCollection AddCors(this IServiceCollection services, IConfiguration configuration)
+        {
+            var allowedOrigins = configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+            services.AddCors(options =>
+            {
+                options.AddPolicy(CorsPolicy, builder =>
+                {
+                    builder.WithOrigins(allowedOrigins)
+                           .AllowAnyHeader()
+                           .AllowAnyMethod();
+                });
+            });
+            return services;
+        }
+
+        public static IServiceCollection ConfigureApiServices(this IServiceCollection services, IConfiguration configuration)
+        {
+            services.AddControllers();
+            services.AddExceptionHandler<GlobalExceptionHandler>();
+            services.AddProblemDetails();
+            services.AddOpenApi();
+            services.ConfigureJWTAuthentication(configuration);
+            services.AddAuthorization();
+            services.AddCors(configuration);
+            services.AddApplication();
+            services.AddInfrastructure(configuration);
+            return services;
+        }
+
+        public static void ConfigureJWTAuthentication(this IServiceCollection services, IConfiguration configuration)
+        {
+            var jwtSettings = configuration.GetSection("JwtSettings");
+            var secretKey = jwtSettings.GetValue<string>("SecretKey") ?? throw new InvalidOperationException("JwtSettings:SecretKey is required.");
+            var issuer = jwtSettings.GetValue<string>("ValidIssuer") ?? throw new InvalidOperationException("JwtSettings:ValidIssuer is required.");
+            var audience = jwtSettings.GetValue<string>("ValidAudience") ?? throw new InvalidOperationException("JwtSettings:ValidAudience is required.");
+            services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(options =>
+            {
+                options.TokenValidationParameters = new Microsoft.IdentityModel.Tokens.TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidateAudience = true,
+                    ValidateLifetime = true,
+                    ValidateIssuerSigningKey = true,
+                    ValidIssuer = issuer,
+                    ValidAudience = audience,
+                    IssuerSigningKey = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(secretKey))
+                };
+            });
+        }
     }
 }
 ````
@@ -1226,6 +1538,11 @@ namespace OrderManagement.Api.Middleware
         {
             var (statusCode, title, detail) = exception switch
             {
+                ConflictException conflictEx => (
+                    StatusCodes.Status409Conflict,
+                    "Conflict",
+                    conflictEx.Message),
+
                 DomainException domainEx => (
                     StatusCodes.Status400BadRequest,
                     "Domain Rule Violation",
@@ -1285,26 +1602,33 @@ namespace OrderManagement.Api.Middleware
 
 ````csharp
 using Microsoft.EntityFrameworkCore;
-using Scalar.AspNetCore;
-using OrderManagement.Api.Middleware;
-using OrderManagement.Application;
-using OrderManagement.Infrastructure;
+using OrderManagement.Api.Authentication;
+using OrderManagement.Api.Extensions;
 using OrderManagement.Infrastructure.Persistence;
+using Scalar.AspNetCore;
 
 var testConnection = args.Contains("--test-connection", StringComparer.OrdinalIgnoreCase);
-var applicationArgs = args.Where(arg => !string.Equals(arg, "--test-connection", StringComparison.OrdinalIgnoreCase)).ToArray();
+var createDevToken = args.Contains("--create-dev-token", StringComparer.OrdinalIgnoreCase);
+if (testConnection && createDevToken)
+    throw new ArgumentException("--test-connection and --create-dev-token cannot be used together.");
+
+var roleArgIndex = Array.FindIndex(args, arg =>
+    string.Equals(arg, "--role", StringComparison.OrdinalIgnoreCase));
+
+var devRole = roleArgIndex >= 0 && roleArgIndex + 1 < args.Length
+    ? args[roleArgIndex + 1]
+    : "Admin";
+
+var applicationArgs = args.Where((arg, index) =>
+    !string.Equals(arg, "--test-connection", StringComparison.OrdinalIgnoreCase) &&
+    !string.Equals(arg, "--create-dev-token", StringComparison.OrdinalIgnoreCase) &&
+    index != roleArgIndex &&
+    index != roleArgIndex + 1).ToArray();
+
 var builder = WebApplication.CreateBuilder(applicationArgs);
 
-// Add services to the container.
-
-builder.Services.AddControllers();
-builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-builder.Services.AddProblemDetails();
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-builder.Services.AddOpenApi();
-
-builder.Services.AddApplication();
-builder.Services.AddInfrastructure(builder.Configuration);
+// Encapsulate service configuration in an extension method for better organization and maintainability.
+builder.Services.ConfigureApiServices(builder.Configuration);
 
 var app = builder.Build();
 
@@ -1322,6 +1646,34 @@ if (testConnection)
     return;
 }
 
+
+
+// Generate a short-lived JWT for local development, then exit without starting the API.
+if (createDevToken)
+{
+    //Follow the below steps to generate a short-lived JWT for local development, then exit without starting the API.
+
+    //Step 1:
+    //dotnet user-secrets init --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj
+
+    //Step 2:
+    //$bytes = New-Object byte[] 32
+    //$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    //try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    //dotnet user-secrets set "JwtSettings:SecretKey" ([Convert]::ToBase64String($bytes)) --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj
+
+    //Step 3:
+    //dotnet run --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj --launch-profile https -- --create-dev-token
+
+    if (!app.Environment.IsDevelopment())
+        throw new InvalidOperationException("--create-dev-token can only be used in the Development environment.");
+
+    Console.WriteLine(DevelopmentTokenIssuer.CreateToken(builder.Configuration, builder.Environment, devRole));
+
+    await app.DisposeAsync();
+    return;
+}
+
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
 {
@@ -1331,9 +1683,9 @@ if (app.Environment.IsDevelopment())
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
-
+app.UseCors(ServiceExtensions.CorsPolicy);
+app.UseAuthentication();
 app.UseAuthorization();
-
 app.MapControllers();
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
@@ -1346,8 +1698,13 @@ await DatabaseInitialization.InitializeOnceAsync(
         await using var scope = app.Services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await dbContext.Database.MigrateAsync(ct);
-        await DatabaseSeeder.SeedAsync(dbContext, ct);
     });
+
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await DatabaseSeeder.SeedAsync(dbContext);
+}
 
 app.Run();
 ````
@@ -1359,7 +1716,7 @@ using OrderManagement.Domain.Common;
 
 namespace OrderManagement.Application.Abstractions
 {
-    public interface IRepository<T> where T : Entity
+    public interface IRepository<T> where T : AggregateRoot
     {
         Task<T?> GetByIdAsync(Guid id, CancellationToken ct = default);
         Task<T?> GetTrackedByIdAsync(Guid id, CancellationToken ct = default);
@@ -1465,6 +1822,35 @@ namespace OrderManagement.Application.Abstractions
 }
 ````
 
+## OrderManagement/OrderManagement.Application/DependencyInjection.cs
+
+````csharp
+using FluentValidation;
+using Microsoft.Extensions.DependencyInjection;
+using OrderManagement.Application.Abstractions;
+using OrderManagement.Application.DTOs;
+using OrderManagement.Application.Services;
+using OrderManagement.Application.Validators;
+
+namespace OrderManagement.Application;
+
+public static class DependencyInjection
+{
+    public static IServiceCollection AddApplication(this IServiceCollection services)
+    {
+        services.AddScoped<IWorkOrderService, WorkOrderService>();
+        services.AddScoped<ITechnicianService, TechnicianService>();
+
+        services.AddScoped<IValidator<CreateWorkOrderRequest>, CreateWorkOrderRequestValidator>();
+        services.AddScoped<IValidator<UpdateWorkOrderRequest>, UpdateWorkOrderRequestValidator>();
+        services.AddScoped<IValidator<CreateTechnicianRequest>, CreateTechnicianRequestValidator>();
+        services.AddScoped<IValidator<UpdateTechnicianRequest>, UpdateTechnicianRequestValidator>();
+
+        return services;
+    }
+}
+````
+
 ## OrderManagement/OrderManagement.Application/DTOs/PaginationDtos.cs
 
 ````csharp
@@ -1554,31 +1940,50 @@ namespace OrderManagement.Application.DTOs
 }
 ````
 
-## OrderManagement/OrderManagement.Application/DependencyInjection.cs
+## OrderManagement/OrderManagement.Application/Mapping/TechnicianMappings.cs
 
 ````csharp
-using FluentValidation;
-using Microsoft.Extensions.DependencyInjection;
-using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
-using OrderManagement.Application.Services;
-using OrderManagement.Application.Validators;
+using OrderManagement.Domain.Entities;
 
-namespace OrderManagement.Application;
-
-public static class DependencyInjection
+namespace OrderManagement.Application.Mapping
 {
-    public static IServiceCollection AddApplication(this IServiceCollection services)
+    public static class TechnicianMappings
     {
-        services.AddScoped<IWorkOrderService, WorkOrderService>();
-        services.AddScoped<ITechnicianService, TechnicianService>();
+        public static TechnicianResponse ToResponse(this Technician technician) => new(
+            technician.Id,
+            technician.FullName,
+            technician.Email.Value,
+            technician.Specialty,
+            technician.Status,
+            technician.CreatedAt,
+            technician.UpdatedAt
+            );
+    }
+}
+````
 
-        services.AddScoped<IValidator<CreateWorkOrderRequest>, CreateWorkOrderRequestValidator>();
-        services.AddScoped<IValidator<UpdateWorkOrderRequest>, UpdateWorkOrderRequestValidator>();
-        services.AddScoped<IValidator<CreateTechnicianRequest>, CreateTechnicianRequestValidator>();
-        services.AddScoped<IValidator<UpdateTechnicianRequest>, UpdateTechnicianRequestValidator>();
+## OrderManagement/OrderManagement.Application/Mapping/WorkOrderMappings.cs
 
-        return services;
+````csharp
+using OrderManagement.Application.DTOs;
+using OrderManagement.Domain.Entities;
+
+namespace OrderManagement.Application.Mapping
+{
+    public static class WorkOrderMappings
+    {
+        public static WorkOrderResponse ToResponse(this WorkOrder workOrder) => new(
+            workOrder.Id,
+            workOrder.Title,
+            workOrder.Description,
+            workOrder.Status,
+            workOrder.Priority,
+            workOrder.AssignedTo,
+            workOrder.TechnicianId,
+            workOrder.CreatedAt,
+            workOrder.UpdatedAt
+        );
     }
 }
 ````
@@ -1620,6 +2025,7 @@ namespace OrderManagement.Application.QueryParameters
 using FluentValidation;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
+using OrderManagement.Application.Mapping;
 using OrderManagement.Application.QueryParameters;
 using OrderManagement.Domain.Entities;
 using OrderManagement.Domain.Exceptions;
@@ -1631,13 +2037,13 @@ namespace OrderManagement.Application.Services
         public async Task<IReadOnlyList<TechnicianResponse>> GetAllAsync(CancellationToken ct = default)
         {
             var items = await technicianRepository.GetAllAsync(ct);
-            return items.Select(ToResponse).ToList();
+            return items.Select(x => x.ToResponse()).ToList();
         }
 
         public async Task<TechnicianResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
             var entity = await technicianRepository.GetByIdAsync(id, ct);
-            return entity is null ? null : ToResponse(entity);
+            return entity is null ? null : entity.ToResponse();
         }
 
         public async Task<PagedResult<TechnicianResponse>> GetPagedAsync(
@@ -1645,7 +2051,7 @@ namespace OrderManagement.Application.Services
             CancellationToken ct = default)
         {
             var paged = await technicianRepository.GetPagedAsync(query, ct);
-            var mapped = paged.Items.Select(ToResponse).ToList();
+            var mapped = paged.Items.Select(x => x.ToResponse()).ToList();
             return new PagedResult<TechnicianResponse>(mapped, paged.PageNumber, paged.PageSize, paged.TotalCount);
         }
 
@@ -1657,14 +2063,14 @@ namespace OrderManagement.Application.Services
 
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             if (await technicianRepository.GetByEmailAsync(normalizedEmail, ct) is not null)
-                throw new DomainException("A technician with this email already exists.");
+                throw new ConflictException("A technician with this email already exists.");
 
             var entity = Technician.Create(request.FullName, normalizedEmail, request.Specialty);
 
             technicianRepository.Add(entity);
             await unitOfWork.SaveChangesAsync(ct);
 
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<TechnicianResponse?> UpdateAsync(
@@ -1681,13 +2087,13 @@ namespace OrderManagement.Application.Services
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             var existing = await technicianRepository.GetByEmailAsync(normalizedEmail, ct);
             if (existing is not null && existing.Id != entity.Id)
-                throw new DomainException("A technician with this email already exists.");
+                throw new ConflictException("A technician with this email already exists.");
 
             entity.Update(request.FullName, normalizedEmail, request.Specialty, request.Status);
 
             technicianRepository.Update(entity);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<TechnicianResponse?> UpdateStatusAsync(
@@ -1703,7 +2109,7 @@ namespace OrderManagement.Application.Services
 
             technicianRepository.Update(entity);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
@@ -1716,15 +2122,6 @@ namespace OrderManagement.Application.Services
             await unitOfWork.SaveChangesAsync(ct);
             return true;
         }
-
-        private static TechnicianResponse ToResponse(Technician x) => new(
-            x.Id,
-            x.FullName,
-            x.Email.Value,
-            x.Specialty,
-            x.Status,
-            x.CreatedAt,
-            x.UpdatedAt);
     }
 }
 ````
@@ -1735,6 +2132,7 @@ namespace OrderManagement.Application.Services
 using FluentValidation;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
+using OrderManagement.Application.Mapping;
 using OrderManagement.Application.QueryParameters;
 using OrderManagement.Domain.Entities;
 using OrderManagement.Domain.Exceptions;
@@ -1746,13 +2144,13 @@ namespace OrderManagement.Application.Services
         public async Task<IReadOnlyList<WorkOrderResponse>> GetAllAsync(CancellationToken ct = default)
         {
             var items = await workOrderRepository.GetAllAsync(ct);
-            return items.Select(ToResponse).ToList();
+            return items.Select(x => x.ToResponse()).ToList();
         }
 
         public async Task<WorkOrderResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
             var entity = await workOrderRepository.GetByIdAsync(id, ct);
-            return entity is null ? null : ToResponse(entity);
+            return entity is null ? null : entity.ToResponse();
         }
 
         public async Task<PagedResult<WorkOrderResponse>> GetPagedAsync(
@@ -1760,7 +2158,7 @@ namespace OrderManagement.Application.Services
         CancellationToken ct = default)
         {
             var paged = await workOrderRepository.GetPagedAsync(query, ct);
-            var mapped = paged.Items.Select(ToResponse).ToList();
+            var mapped = paged.Items.Select(x => x.ToResponse()).ToList();
             return new PagedResult<WorkOrderResponse>(mapped, paged.PageNumber, paged.PageSize, paged.TotalCount);
         }
 
@@ -1784,7 +2182,7 @@ namespace OrderManagement.Application.Services
                 await MarkTechnicianAvailableIfUnassignedAsync(previousTechnicianId, workOrder.Id, ct);
 
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(workOrder);
+            return workOrder.ToResponse();
         }
 
         public async Task<WorkOrderResponse?> UnassignTechnicianAsync(
@@ -1799,7 +2197,7 @@ namespace OrderManagement.Application.Services
             workOrder.UnassignTechnician();
             await MarkTechnicianAvailableIfUnassignedAsync(technicianId, workOrder.Id, ct);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(workOrder);
+            return workOrder.ToResponse();
         }
 
         public async Task<WorkOrderResponse> CreateAsync(
@@ -1829,7 +2227,7 @@ namespace OrderManagement.Application.Services
             workOrderRepository.Add(entity);
             await unitOfWork.SaveChangesAsync(ct);
 
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<WorkOrderResponse?> UpdateAsync(
@@ -1855,7 +2253,7 @@ namespace OrderManagement.Application.Services
 
             workOrderRepository.Update(entity);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
@@ -1886,17 +2284,6 @@ namespace OrderManagement.Application.Services
                 technician.MarkAvailable();
             }
         }
-
-        private static WorkOrderResponse ToResponse(WorkOrder x) => new(
-            x.Id,
-            x.Title,
-            x.Description,
-            x.Status,
-            x.Priority,
-            x.AssignedTo,
-            x.TechnicianId,
-            x.CreatedAt,
-            x.UpdatedAt);
     }
 }
 ````
@@ -2302,13 +2689,22 @@ namespace OrderManagement.Domain.Entities
 }
 ````
 
+## OrderManagement/OrderManagement.Domain/Exceptions/ConflictException.cs
+
+````csharp
+// OrderManagement.Domain/Exceptions/ConflictException.cs
+namespace OrderManagement.Domain.Exceptions;
+
+public sealed class ConflictException(string message) : DomainException(message);
+````
+
 ## OrderManagement/OrderManagement.Domain/Exceptions/DomainException.cs
 
 ````csharp
 // OrderManagement.Domain/Exceptions/DomainException.cs
 namespace OrderManagement.Domain.Exceptions;
 
-public sealed class DomainException(string message) : Exception(message);
+public class DomainException(string message) : Exception(message);
 ````
 
 ## OrderManagement/OrderManagement.Domain/ValueObjects/EmailAddress.cs
@@ -2377,6 +2773,61 @@ namespace OrderManagement.Infrastructure
             services.AddScoped<ITechnicianRepository, TechnicianRepository>();
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             return services;
+        }
+    }
+}
+````
+
+## OrderManagement/OrderManagement.Infrastructure/Migrations/20261119095337_InitialCreate.cs
+
+````csharp
+using System;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+#nullable disable
+
+namespace OrderManagement.Infrastructure.Migrations
+{
+    /// <inheritdoc />
+    public partial class InitialCreate : Migration
+    {
+        /// <inheritdoc />
+        protected override void Up(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.CreateTable(
+                name: "WorkOrders",
+                columns: table => new
+                {
+                    Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                    Title = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
+                    Description = table.Column<string>(type: "nvarchar(1000)", maxLength: 1000, nullable: true),
+                    Status = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
+                    Priority = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
+                    AssignedTo = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: true),
+                    CreatedAt = table.Column<DateTime>(type: "datetime2", nullable: false),
+                    UpdatedAt = table.Column<DateTime>(type: "datetime2", nullable: true)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("PK_WorkOrders", x => x.Id);
+                });
+
+            migrationBuilder.CreateIndex(
+                name: "IX_WorkOrders_CreatedAt",
+                table: "WorkOrders",
+                column: "CreatedAt");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_WorkOrders_Status",
+                table: "WorkOrders",
+                column: "Status");
+        }
+
+        /// <inheritdoc />
+        protected override void Down(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.DropTable(
+                name: "WorkOrders");
         }
     }
 }
@@ -2461,7 +2912,7 @@ namespace OrderManagement.Infrastructure.Migrations
 }
 ````
 
-## OrderManagement/OrderManagement.Infrastructure/Migrations/20261119095337_InitialCreate.cs
+## OrderManagement/OrderManagement.Infrastructure/Migrations/20261202050052_AddTechniciansAndWorkOrderRelationship.cs
 
 ````csharp
 using System;
@@ -2472,45 +2923,81 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace OrderManagement.Infrastructure.Migrations
 {
     /// <inheritdoc />
-    public partial class InitialCreate : Migration
+    public partial class AddTechniciansAndWorkOrderRelationship : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<Guid>(
+                name: "TechnicianId",
+                table: "WorkOrders",
+                type: "uniqueidentifier",
+                nullable: true);
+
             migrationBuilder.CreateTable(
-                name: "WorkOrders",
+                name: "Technicians",
                 columns: table => new
                 {
                     Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    Title = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
-                    Description = table.Column<string>(type: "nvarchar(1000)", maxLength: 1000, nullable: true),
+                    FullName = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
+                    Email = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
+                    Specialty = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: true),
                     Status = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
-                    Priority = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
-                    AssignedTo = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: true),
                     CreatedAt = table.Column<DateTime>(type: "datetime2", nullable: false),
                     UpdatedAt = table.Column<DateTime>(type: "datetime2", nullable: true)
                 },
                 constraints: table =>
                 {
-                    table.PrimaryKey("PK_WorkOrders", x => x.Id);
+                    table.PrimaryKey("PK_Technicians", x => x.Id);
                 });
 
             migrationBuilder.CreateIndex(
-                name: "IX_WorkOrders_CreatedAt",
+                name: "IX_WorkOrders_TechnicianId",
                 table: "WorkOrders",
+                column: "TechnicianId");
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Technicians_CreatedAt",
+                table: "Technicians",
                 column: "CreatedAt");
 
             migrationBuilder.CreateIndex(
-                name: "IX_WorkOrders_Status",
-                table: "WorkOrders",
+                name: "IX_Technicians_Email",
+                table: "Technicians",
+                column: "Email",
+                unique: true);
+
+            migrationBuilder.CreateIndex(
+                name: "IX_Technicians_Status",
+                table: "Technicians",
                 column: "Status");
+
+            migrationBuilder.AddForeignKey(
+                name: "FK_WorkOrders_Technicians_TechnicianId",
+                table: "WorkOrders",
+                column: "TechnicianId",
+                principalTable: "Technicians",
+                principalColumn: "Id",
+                onDelete: ReferentialAction.SetNull);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropForeignKey(
+                name: "FK_WorkOrders_Technicians_TechnicianId",
+                table: "WorkOrders");
+
             migrationBuilder.DropTable(
-                name: "WorkOrders");
+                name: "Technicians");
+
+            migrationBuilder.DropIndex(
+                name: "IX_WorkOrders_TechnicianId",
+                table: "WorkOrders");
+
+            migrationBuilder.DropColumn(
+                name: "TechnicianId",
+                table: "WorkOrders");
         }
     }
 }
@@ -2646,97 +3133,6 @@ namespace OrderManagement.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
                 });
 #pragma warning restore 612, 618
-        }
-    }
-}
-````
-
-## OrderManagement/OrderManagement.Infrastructure/Migrations/20261202050052_AddTechniciansAndWorkOrderRelationship.cs
-
-````csharp
-using System;
-using Microsoft.EntityFrameworkCore.Migrations;
-
-#nullable disable
-
-namespace OrderManagement.Infrastructure.Migrations
-{
-    /// <inheritdoc />
-    public partial class AddTechniciansAndWorkOrderRelationship : Migration
-    {
-        /// <inheritdoc />
-        protected override void Up(MigrationBuilder migrationBuilder)
-        {
-            migrationBuilder.AddColumn<Guid>(
-                name: "TechnicianId",
-                table: "WorkOrders",
-                type: "uniqueidentifier",
-                nullable: true);
-
-            migrationBuilder.CreateTable(
-                name: "Technicians",
-                columns: table => new
-                {
-                    Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    FullName = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
-                    Email = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
-                    Specialty = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: true),
-                    Status = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
-                    CreatedAt = table.Column<DateTime>(type: "datetime2", nullable: false),
-                    UpdatedAt = table.Column<DateTime>(type: "datetime2", nullable: true)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_Technicians", x => x.Id);
-                });
-
-            migrationBuilder.CreateIndex(
-                name: "IX_WorkOrders_TechnicianId",
-                table: "WorkOrders",
-                column: "TechnicianId");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_Technicians_CreatedAt",
-                table: "Technicians",
-                column: "CreatedAt");
-
-            migrationBuilder.CreateIndex(
-                name: "IX_Technicians_Email",
-                table: "Technicians",
-                column: "Email",
-                unique: true);
-
-            migrationBuilder.CreateIndex(
-                name: "IX_Technicians_Status",
-                table: "Technicians",
-                column: "Status");
-
-            migrationBuilder.AddForeignKey(
-                name: "FK_WorkOrders_Technicians_TechnicianId",
-                table: "WorkOrders",
-                column: "TechnicianId",
-                principalTable: "Technicians",
-                principalColumn: "Id",
-                onDelete: ReferentialAction.SetNull);
-        }
-
-        /// <inheritdoc />
-        protected override void Down(MigrationBuilder migrationBuilder)
-        {
-            migrationBuilder.DropForeignKey(
-                name: "FK_WorkOrders_Technicians_TechnicianId",
-                table: "WorkOrders");
-
-            migrationBuilder.DropTable(
-                name: "Technicians");
-
-            migrationBuilder.DropIndex(
-                name: "IX_WorkOrders_TechnicianId",
-                table: "WorkOrders");
-
-            migrationBuilder.DropColumn(
-                name: "TechnicianId",
-                table: "WorkOrders");
         }
     }
 }
@@ -2984,50 +3380,182 @@ namespace OrderManagement.Infrastructure.Persistence;
 
 public static class DatabaseSeeder
 {
+    private const int TargetTechnicianCount = 20;
+    private const int TargetWorkOrderCount = 50;
+
+    private static readonly (string FullName, string Email, string Specialty)[] TechnicianSeeds =
+    [
+        ("Alex Morgan", "alex.morgan@workorderhub.local", "Electrical"),
+        ("Priya Shah", "priya.shah@workorderhub.local", "HVAC"),
+        ("Jordan Lee", "jordan.lee@workorderhub.local", "Plumbing"),
+        ("Taylor Brooks", "taylor.brooks@workorderhub.local", "Electrical"),
+        ("Morgan Chen", "morgan.chen@workorderhub.local", "HVAC"),
+        ("Casey Patel", "casey.patel@workorderhub.local", "Plumbing"),
+        ("Riley Adams", "riley.adams@workorderhub.local", "General Maintenance"),
+        ("Jamie Rivera", "jamie.rivera@workorderhub.local", "Electrical"),
+        ("Avery Kim", "avery.kim@workorderhub.local", "HVAC"),
+        ("Cameron Diaz", "cameron.diaz@workorderhub.local", "Plumbing"),
+        ("Drew Wilson", "drew.wilson@workorderhub.local", "Electrical"),
+        ("Skyler Nguyen", "skyler.nguyen@workorderhub.local", "HVAC"),
+        ("Quinn Foster", "quinn.foster@workorderhub.local", "General Maintenance"),
+        ("Reese Turner", "reese.turner@workorderhub.local", "Plumbing"),
+        ("Parker Singh", "parker.singh@workorderhub.local", "Electrical"),
+        ("Rowan Clark", "rowan.clark@workorderhub.local", "HVAC"),
+        ("Hayden Lewis", "hayden.lewis@workorderhub.local", "Plumbing"),
+        ("Emerson Scott", "emerson.scott@workorderhub.local", "General Maintenance"),
+        ("Finley Baker", "finley.baker@workorderhub.local", "Electrical"),
+        ("Dakota Reed", "dakota.reed@workorderhub.local", "HVAC")
+    ];
+
+    private static readonly (string Title, string Description, WorkOrderPriority Priority, string? AssignedEmail)[] InitialWorkOrders =
+    [
+        ("Repair lobby lighting", "Three lobby ceiling lights are flickering.", WorkOrderPriority.High, "alex.morgan@workorderhub.local"),
+        ("Inspect conference room HVAC", "The room temperature remains above the thermostat setting.", WorkOrderPriority.Medium, "priya.shah@workorderhub.local"),
+        ("Fix restroom sink leak", "A slow water leak is visible below the restroom sink.", WorkOrderPriority.Critical, null),
+        ("Annual equipment inspection", "Complete the annual preventive-maintenance inspection.", WorkOrderPriority.Low, null)
+    ];
+
+    private static readonly (string Title, string Description, WorkOrderPriority Priority)[] WorkOrderTemplates =
+    [
+        ("Replace air filters", "Replace the HVAC air filters and verify airflow.", WorkOrderPriority.Medium),
+        ("Repair electrical outlet", "Inspect and repair the reported electrical outlet.", WorkOrderPriority.High),
+        ("Service plumbing fixtures", "Inspect the plumbing fixtures and repair any leaks.", WorkOrderPriority.Medium),
+        ("Test emergency lighting", "Test emergency lights and replace any failed units.", WorkOrderPriority.High),
+        ("Inspect fire doors", "Check door operation, seals, and safety hardware.", WorkOrderPriority.Critical),
+        ("Repair door hardware", "Repair the door closer and verify secure operation.", WorkOrderPriority.Low),
+        ("Check water pressure", "Measure water pressure and investigate irregular readings.", WorkOrderPriority.Medium),
+        ("Service ventilation fan", "Inspect the ventilation fan and clear obstructions.", WorkOrderPriority.Medium),
+        ("Repair ceiling tiles", "Replace damaged ceiling tiles and inspect for moisture.", WorkOrderPriority.Low),
+        ("Inspect safety equipment", "Inspect safety equipment and record any required repairs.", WorkOrderPriority.High)
+    ];
+
+    private static readonly string[] Areas =
+    [
+        "North Wing",
+        "South Wing",
+        "Main Lobby",
+        "Conference Center",
+        "Warehouse"
+    ];
+
     public static async Task SeedAsync(AppDbContext dbContext, CancellationToken ct = default)
     {
-        if (!await dbContext.Technicians.AnyAsync(ct))
-        {
-            var alex = Technician.Create("Alex Morgan", "alex.morgan@workorderhub.local", "Electrical");
-            var priya = Technician.Create("Priya Shah", "priya.shah@workorderhub.local", "HVAC");
-            var jordan = Technician.Create("Jordan Lee", "jordan.lee@workorderhub.local", "Plumbing");
-
-            alex.MarkBusy();
-            await dbContext.Technicians.AddRangeAsync([alex, priya, jordan], ct);
-            await dbContext.SaveChangesAsync(ct);
-        }
-
         var technicians = await dbContext.Technicians
             .OrderBy(x => x.FullName)
             .ToListAsync(ct);
+        var technicianEmails = technicians
+            .Select(x => x.Email.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var seedWorkOrders = new[]
+        foreach (var seed in TechnicianSeeds)
         {
-            (Title: "Repair lobby lighting", Description: "Three lobby ceiling lights are flickering.", Priority: WorkOrderPriority.High, AssignedName: "Alex Morgan"),
-            (Title: "Inspect conference room HVAC", Description: "The room temperature remains above the thermostat setting.", Priority: WorkOrderPriority.Medium, AssignedName: "Priya Shah"),
-            (Title: "Fix restroom sink leak", Description: "A slow water leak is visible below the restroom sink.", Priority: WorkOrderPriority.Critical, AssignedName: (string?)null),
-            (Title: "Annual equipment inspection", Description: "Complete the annual preventive-maintenance inspection.", Priority: WorkOrderPriority.Low, AssignedName: (string?)null)
-        };
+            if (technicians.Count >= TargetTechnicianCount)
+                break;
 
-        foreach (var seed in seedWorkOrders)
-        {
-            if (await dbContext.WorkOrders.AnyAsync(x => x.Title == seed.Title, ct))
+            if (!technicianEmails.Add(seed.Email))
                 continue;
 
-            var technician = technicians.FirstOrDefault(x => x.FullName == seed.AssignedName);
-            var workOrder = WorkOrder.Create(seed.Title, seed.Description, seed.Priority);
+            var technician = Technician.Create(seed.FullName, seed.Email, seed.Specialty);
+            technicians.Add(technician);
+            dbContext.Technicians.Add(technician);
+        }
 
-            if (technician is not null)
+        if (technicians.Count < TargetTechnicianCount)
+            throw new InvalidOperationException("Unable to seed the required number of technicians.");
+
+        await dbContext.SaveChangesAsync(ct);
+
+        var techniciansByEmail = technicians.ToDictionary(
+            x => x.Email.Value,
+            StringComparer.OrdinalIgnoreCase);
+        var workOrderSeeds = CreateWorkOrderSeeds();
+        var workOrders = await dbContext.WorkOrders.ToListAsync(ct);
+        var workOrdersByTitle = workOrders
+            .GroupBy(x => x.Title, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+        var assignedTechnicianIds = workOrders
+            .Where(x => x.TechnicianId.HasValue)
+            .Select(x => x.TechnicianId!.Value)
+            .ToHashSet();
+
+        foreach (var seed in workOrderSeeds.Take(InitialWorkOrders.Length))
+        {
+            var workOrder = GetOrCreateWorkOrder(seed, workOrdersByTitle, dbContext);
+            if (seed.AssignedEmail is null || workOrder.TechnicianId.HasValue || IsClosed(workOrder))
+                continue;
+
+            if (!techniciansByEmail.TryGetValue(seed.AssignedEmail, out var technician) ||
+                technician.Status == TechnicianStatus.Inactive ||
+                !assignedTechnicianIds.Add(technician.Id))
             {
-                workOrder.AssignTechnician(technician.Id, technician.FullName);
-                if (technician.Status == TechnicianStatus.Available)
-                    technician.MarkBusy();
+                continue;
             }
 
-            await dbContext.WorkOrders.AddAsync(workOrder, ct);
+            Assign(workOrder, technician);
+        }
+
+        var remainingTechnicians = technicians
+            .Where(x => x.Status != TechnicianStatus.Inactive && !assignedTechnicianIds.Contains(x.Id))
+            .ToList();
+        var nextTechnician = 0;
+
+        foreach (var seed in workOrderSeeds.Skip(InitialWorkOrders.Length))
+        {
+            var workOrder = GetOrCreateWorkOrder(seed, workOrdersByTitle, dbContext);
+            if (workOrder.TechnicianId.HasValue || IsClosed(workOrder) || nextTechnician >= remainingTechnicians.Count)
+                continue;
+
+            var technician = remainingTechnicians[nextTechnician++];
+            assignedTechnicianIds.Add(technician.Id);
+            Assign(workOrder, technician);
         }
 
         await dbContext.SaveChangesAsync(ct);
+    }
+
+    private static List<(string Title, string Description, WorkOrderPriority Priority, string? AssignedEmail)> CreateWorkOrderSeeds()
+    {
+        var seeds = InitialWorkOrders.ToList();
+        foreach (var template in WorkOrderTemplates)
+        {
+            foreach (var area in Areas)
+            {
+                if (seeds.Count == TargetWorkOrderCount)
+                    return seeds;
+
+                seeds.Add((
+                    $"{template.Title} - {area}",
+                    $"{template.Description} Area: {area}.",
+                    template.Priority,
+                    null));
+            }
+        }
+
+        throw new InvalidOperationException("Unable to create the required number of work-order seed records.");
+    }
+
+    private static WorkOrder GetOrCreateWorkOrder(
+        (string Title, string Description, WorkOrderPriority Priority, string? AssignedEmail) seed,
+        Dictionary<string, WorkOrder> workOrdersByTitle,
+        AppDbContext dbContext)
+    {
+        if (workOrdersByTitle.TryGetValue(seed.Title, out var existing))
+            return existing;
+
+        var workOrder = WorkOrder.Create(seed.Title, seed.Description, seed.Priority);
+        dbContext.WorkOrders.Add(workOrder);
+        workOrdersByTitle.Add(seed.Title, workOrder);
+        return workOrder;
+    }
+
+    private static bool IsClosed(WorkOrder workOrder) =>
+        workOrder.Status is WorkOrderStatus.Completed or WorkOrderStatus.Cancelled;
+
+    private static void Assign(WorkOrder workOrder, Technician technician)
+    {
+        workOrder.AssignTechnician(technician.Id, technician.FullName);
+        if (technician.Status == TechnicianStatus.Available)
+            technician.MarkBusy();
     }
 }
 ````
@@ -3041,7 +3569,7 @@ using OrderManagement.Domain.Common;
 
 namespace OrderManagement.Infrastructure.Persistence
 {
-    public class Repository<T>(AppDbContext dbContext) : IRepository<T> where T : Entity
+    public class Repository<T>(AppDbContext dbContext) : IRepository<T> where T : AggregateRoot
     {
         protected AppDbContext DbContext { get; } = dbContext;
         protected DbSet<T> DbSet { get; } = dbContext.Set<T>();

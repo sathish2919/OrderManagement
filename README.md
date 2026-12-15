@@ -107,7 +107,7 @@ For example:
 dotnet new ordermanagement-ddd --name Contoso.Service --output ..\Contoso.Service --framework net11.0 --database-name ContosoServiceDb --no-openapi --no-https --use-program-main
 ```
 
-Generated projects use the existing .NET 10 EF Core and OpenAPI package versions for both targets. Set a distinct database name for each project to avoid sharing a database. Use only letters, numbers, and underscores for this parameter; it is inserted into a JSON connection string and the template engine does not validate it. `--no-https` should be used only for local development or when HTTPS is handled elsewhere. The starter uses controllers and has no authentication; authentication, minimal APIs, container support, and older .NET versions are not selectable options.
+Generated projects use the existing .NET 10 EF Core and OpenAPI package versions for both targets. Set a distinct database name for each project to avoid sharing a database. Use only letters, numbers, and underscores for this parameter; it is inserted into a JSON connection string and the template engine does not validate it. `--no-https` should be used only for local development or when HTTPS is handled elsewhere. The starter uses controllers; authentication, minimal APIs, container support, and older .NET versions are not selectable options.
 
 ## Repository layout
 
@@ -170,6 +170,28 @@ dotnet build OrderManagement.slnx
 dotnet test OrderManagement.TestSuite\OrderManagement.Tests\OrderManagement.Tests.csproj
 ```
 
+## Local development JWT
+
+The API validates JWTs; it does not expose a login or token-issuing HTTP endpoint. For local testing, use the development-only command below. It runs without starting the API or connecting to the database. Never reuse the development key, issuer, or audience for production; anyone with the key can create tokens. Use a trusted identity provider and appropriate authorization policies in production.
+
+From the repository root, initialize user secrets if you have not already done so, and create a random signing key:
+
+```powershell
+dotnet user-secrets init --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj
+$bytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+dotnet user-secrets set "JwtSettings:SecretKey" ([Convert]::ToBase64String($bytes)) --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj
+```
+
+The development configuration supplies the issuer and audience. `JwtSettings:TokenLifetimeInMinutes` controls the lifetime (1-1440 minutes; default 60). The signing key in user secrets overrides the placeholder in development configuration. Start or restart the API with the `https` launch profile, then run this in another terminal:
+
+```powershell
+dotnet run --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj --launch-profile https -- --create-dev-token
+```
+
+Copy the resulting JWT into your API client's Bearer Token field, or send `Authorization: Bearer <token>` with the technician DELETE request. Treat the token like a password; do not commit or share it. The command only works when the environment is Development. Missing, invalid, or expired tokens receive HTTP 401.
+
 ## API endpoint reference
 
 ### Technicians
@@ -182,7 +204,9 @@ dotnet test OrderManagement.TestSuite\OrderManagement.Tests\OrderManagement.Test
 | `POST` | `/api/technicians` | Create a technician. |
 | `PUT` | `/api/technicians/{id}` | Update a technician. |
 | `PATCH` | `/api/technicians/{id}/status` | Change a technician status. |
-| `DELETE` | `/api/technicians/{id}` | Delete a technician. |
+| `DELETE` | `/api/technicians/{id}` | Delete a technician; requires a valid JWT bearer token. |
+
+The API validates tokens using `JwtSettings:ValidIssuer`, `JwtSettings:ValidAudience`, and `JwtSettings:SecretKey`. Configure a sufficiently strong signing key through user secrets or a secure configuration provider, rather than committing it. For HS256, use a key of at least 32 bytes. Send a token issued with the matching issuer, audience, and signing key in the `Authorization: Bearer <token>` header. This API does not provide a token-issuing endpoint. Missing or invalid tokens receive HTTP 401.
 
 Technician status values: `Available`, `Busy`, and `Inactive`.
 

@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
 using OrderManagement.Application.QueryParameters;
@@ -62,6 +63,7 @@ namespace OrderManagement.Api.Controllers
             return updated is null ? NotFound() : Ok(updated);
         }
 
+        [Authorize(Roles = "Admin")]
         [HttpDelete("{id:guid}")]
         public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
             => await workOrderService.DeleteAsync(id, ct) ? NoContent() : NotFound();
