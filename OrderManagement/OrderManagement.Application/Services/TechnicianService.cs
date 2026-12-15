@@ -1,6 +1,7 @@
 using FluentValidation;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
+using OrderManagement.Application.Mapping;
 using OrderManagement.Application.QueryParameters;
 using OrderManagement.Domain.Entities;
 using OrderManagement.Domain.Exceptions;
@@ -12,13 +13,13 @@ namespace OrderManagement.Application.Services
         public async Task<IReadOnlyList<TechnicianResponse>> GetAllAsync(CancellationToken ct = default)
         {
             var items = await technicianRepository.GetAllAsync(ct);
-            return items.Select(ToResponse).ToList();
+            return items.Select(x => x.ToResponse()).ToList();
         }
 
         public async Task<TechnicianResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
             var entity = await technicianRepository.GetByIdAsync(id, ct);
-            return entity is null ? null : ToResponse(entity);
+            return entity is null ? null : entity.ToResponse();
         }
 
         public async Task<PagedResult<TechnicianResponse>> GetPagedAsync(
@@ -26,7 +27,7 @@ namespace OrderManagement.Application.Services
             CancellationToken ct = default)
         {
             var paged = await technicianRepository.GetPagedAsync(query, ct);
-            var mapped = paged.Items.Select(ToResponse).ToList();
+            var mapped = paged.Items.Select(x => x.ToResponse()).ToList();
             return new PagedResult<TechnicianResponse>(mapped, paged.PageNumber, paged.PageSize, paged.TotalCount);
         }
 
@@ -38,14 +39,14 @@ namespace OrderManagement.Application.Services
 
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             if (await technicianRepository.GetByEmailAsync(normalizedEmail, ct) is not null)
-                throw new DomainException("A technician with this email already exists.");
+                throw new ConflictException("A technician with this email already exists.");
 
             var entity = Technician.Create(request.FullName, normalizedEmail, request.Specialty);
 
             technicianRepository.Add(entity);
             await unitOfWork.SaveChangesAsync(ct);
 
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<TechnicianResponse?> UpdateAsync(
@@ -62,13 +63,13 @@ namespace OrderManagement.Application.Services
             var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             var existing = await technicianRepository.GetByEmailAsync(normalizedEmail, ct);
             if (existing is not null && existing.Id != entity.Id)
-                throw new DomainException("A technician with this email already exists.");
+                throw new ConflictException("A technician with this email already exists.");
 
             entity.Update(request.FullName, normalizedEmail, request.Specialty, request.Status);
 
             technicianRepository.Update(entity);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<TechnicianResponse?> UpdateStatusAsync(
@@ -84,7 +85,7 @@ namespace OrderManagement.Application.Services
 
             technicianRepository.Update(entity);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
@@ -97,14 +98,5 @@ namespace OrderManagement.Application.Services
             await unitOfWork.SaveChangesAsync(ct);
             return true;
         }
-
-        private static TechnicianResponse ToResponse(Technician x) => new(
-            x.Id,
-            x.FullName,
-            x.Email.Value,
-            x.Specialty,
-            x.Status,
-            x.CreatedAt,
-            x.UpdatedAt);
     }
 }

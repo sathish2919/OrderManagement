@@ -7,6 +7,7 @@ namespace OrderManagement.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
+    [Produces("application/json")]
     public class TechniciansController(ITechnicianService technicianService) : ControllerBase
     {
         [HttpGet]
@@ -14,6 +15,8 @@ namespace OrderManagement.Api.Controllers
             => Ok(await technicianService.GetAllAsync(ct));
 
         [HttpGet("{id:guid}")]
+        [ProducesResponseType(typeof(TechnicianResponse), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
         public async Task<ActionResult<TechnicianResponse>> GetById(Guid id, CancellationToken ct)
         {
             var item = await technicianService.GetByIdAsync(id, ct);

@@ -4,7 +4,7 @@ using OrderManagement.Domain.Common;
 
 namespace OrderManagement.Infrastructure.Persistence
 {
-    public class Repository<T>(AppDbContext dbContext) : IRepository<T> where T : Entity
+    public class Repository<T>(AppDbContext dbContext) : IRepository<T> where T : AggregateRoot
     {
         protected AppDbContext DbContext { get; } = dbContext;
         protected DbSet<T> DbSet { get; } = dbContext.Set<T>();

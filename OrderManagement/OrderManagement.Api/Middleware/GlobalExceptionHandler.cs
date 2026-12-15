@@ -17,6 +17,11 @@ namespace OrderManagement.Api.Middleware
         {
             var (statusCode, title, detail) = exception switch
             {
+                ConflictException conflictEx => (
+                    StatusCodes.Status409Conflict,
+                    "Conflict",
+                    conflictEx.Message),
+
                 DomainException domainEx => (
                     StatusCodes.Status400BadRequest,
                     "Domain Rule Violation",

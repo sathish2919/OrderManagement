@@ -1,6 +1,7 @@
 ﻿using FluentValidation;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
+using OrderManagement.Application.Mapping;
 using OrderManagement.Application.QueryParameters;
 using OrderManagement.Domain.Entities;
 using OrderManagement.Domain.Exceptions;
@@ -12,13 +13,13 @@ namespace OrderManagement.Application.Services
         public async Task<IReadOnlyList<WorkOrderResponse>> GetAllAsync(CancellationToken ct = default)
         {
             var items = await workOrderRepository.GetAllAsync(ct);
-            return items.Select(ToResponse).ToList();
+            return items.Select(x => x.ToResponse()).ToList();
         }
 
         public async Task<WorkOrderResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
         {
             var entity = await workOrderRepository.GetByIdAsync(id, ct);
-            return entity is null ? null : ToResponse(entity);
+            return entity is null ? null : entity.ToResponse();
         }
 
         public async Task<PagedResult<WorkOrderResponse>> GetPagedAsync(
@@ -26,7 +27,7 @@ namespace OrderManagement.Application.Services
         CancellationToken ct = default)
         {
             var paged = await workOrderRepository.GetPagedAsync(query, ct);
-            var mapped = paged.Items.Select(ToResponse).ToList();
+            var mapped = paged.Items.Select(x => x.ToResponse()).ToList();
             return new PagedResult<WorkOrderResponse>(mapped, paged.PageNumber, paged.PageSize, paged.TotalCount);
         }
 
@@ -50,7 +51,7 @@ namespace OrderManagement.Application.Services
                 await MarkTechnicianAvailableIfUnassignedAsync(previousTechnicianId, workOrder.Id, ct);
 
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(workOrder);
+            return workOrder.ToResponse();
         }
 
         public async Task<WorkOrderResponse?> UnassignTechnicianAsync(
@@ -65,7 +66,7 @@ namespace OrderManagement.Application.Services
             workOrder.UnassignTechnician();
             await MarkTechnicianAvailableIfUnassignedAsync(technicianId, workOrder.Id, ct);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(workOrder);
+            return workOrder.ToResponse();
         }
 
         public async Task<WorkOrderResponse> CreateAsync(
@@ -95,7 +96,7 @@ namespace OrderManagement.Application.Services
             workOrderRepository.Add(entity);
             await unitOfWork.SaveChangesAsync(ct);
 
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<WorkOrderResponse?> UpdateAsync(
@@ -121,7 +122,7 @@ namespace OrderManagement.Application.Services
 
             workOrderRepository.Update(entity);
             await unitOfWork.SaveChangesAsync(ct);
-            return ToResponse(entity);
+            return entity.ToResponse();
         }
 
         public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
@@ -152,16 +153,5 @@ namespace OrderManagement.Application.Services
                 technician.MarkAvailable();
             }
         }
-
-        private static WorkOrderResponse ToResponse(WorkOrder x) => new(
-            x.Id,
-            x.Title,
-            x.Description,
-            x.Status,
-            x.Priority,
-            x.AssignedTo,
-            x.TechnicianId,
-            x.CreatedAt,
-            x.UpdatedAt);
     }
 }

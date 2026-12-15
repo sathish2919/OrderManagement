@@ -33,7 +33,7 @@ public sealed class TechnicianServiceTests
         var service = CreateService(database.Context);
         await service.CreateAsync(new CreateTechnicianRequest("Sam Lee", "sam@example.com", null));
 
-        var exception = await Assert.ThrowsAsync<DomainException>(() =>
+        var exception = await Assert.ThrowsAsync<ConflictException>(() =>
             service.CreateAsync(new CreateTechnicianRequest("Alex Doe", " SAM@EXAMPLE.COM ", null)));
 
         Assert.Contains("already exists", exception.Message);
@@ -66,7 +66,7 @@ public sealed class TechnicianServiceTests
         Assert.Equal("Electrical", updated.Specialty);
         Assert.NotNull(updated.UpdatedAt);
 
-        await Assert.ThrowsAsync<DomainException>(() => service.UpdateAsync(first.Id,
+        await Assert.ThrowsAsync<ConflictException>(() => service.UpdateAsync(first.Id,
             new UpdateTechnicianRequest("Sam Lee", second.Email, null, TechnicianStatus.Available)));
     }
 

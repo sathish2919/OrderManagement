@@ -1,6 +1,30 @@
 # S-Template ASP.NET Core API - DDD Clean Architecture
 
-A .NET 10 or .NET 11 ASP.NET Core API starter with separate Domain, Application, Infrastructure, and API projects. The work-order and technician model is an example domain for demonstrating aggregates, value objects, application use cases, repository abstractions, EF Core persistence, and tests.
+A .NET 10 or .NET 11 ASP.NET Core API starter with separate Domain, Application, Infrastructure, and API projects. The work-order and technician model demonstrates aggregates, value objects, application use cases, repository abstractions, EF Core persistence, and tests.
+
+## OrderManagement quick start
+
+The repository is ready to build and run without first installing it as a template:
+
+```powershell
+dotnet restore OrderManagement.slnx
+dotnet build OrderManagement.slnx
+dotnet test OrderManagement.TestSuite\OrderManagement.Tests\OrderManagement.Tests.csproj
+dotnet run --project OrderManagement\OrderManagement.Api\OrderManagement.Api.csproj --launch-profile https
+```
+
+The HTTPS launch profile serves the API on `https://localhost:7010` and `http://localhost:5124`. In Development, OpenAPI is available at `/openapi/v1.json` and Scalar is available at `/scalar/v1`.
+
+The development configuration uses SQL Server LocalDB and the `OrderManagement` database. The API applies pending migrations and seeds example data during the first normal startup. Use `dotnet user-secrets` to override the development connection string if needed.
+
+## API resources
+
+| Resource | Description |
+| --- | --- |
+| `/api/technicians` | Create, query, update, change status, and delete technicians. |
+| `/api/workorders` | Create, query, update, assign or unassign technicians, and delete work orders. |
+
+Common paged query parameters are `Status`, `Priority`, `Search`, `PageNumber`, and `PageSize`. Pagination support varies by resource and `Priority` applies only to work orders.
 
 ## Prerequisites
 
@@ -144,4 +168,56 @@ Run from the repository root:
 ```powershell
 dotnet build OrderManagement.slnx
 dotnet test OrderManagement.TestSuite\OrderManagement.Tests\OrderManagement.Tests.csproj
+```
+
+## API endpoint reference
+
+### Technicians
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/technicians` | Get all technicians. |
+| `GET` | `/api/technicians/paged` | Get technicians using status, search, and pagination parameters. |
+| `GET` | `/api/technicians/{id}` | Get a technician by ID. |
+| `POST` | `/api/technicians` | Create a technician. |
+| `PUT` | `/api/technicians/{id}` | Update a technician. |
+| `PATCH` | `/api/technicians/{id}/status` | Change a technician status. |
+| `DELETE` | `/api/technicians/{id}` | Delete a technician. |
+
+Technician status values: `Available`, `Busy`, and `Inactive`.
+
+Example create request:
+
+```json
+{
+  "fullName": "Alex Morgan",
+  "email": "alex.morgan@example.com",
+  "specialty": "Electrical"
+}
+```
+
+### Work orders
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `GET` | `/api/workorders` | Get all work orders. |
+| `GET` | `/api/workorders/paged` | Get work orders using status, priority, search, and pagination parameters. |
+| `GET` | `/api/workorders/{id}` | Get a work order by ID. |
+| `POST` | `/api/workorders` | Create a work order. |
+| `PUT` | `/api/workorders/{id}` | Update a work order. |
+| `POST` | `/api/workorders/{id}/assign` | Assign a technician. |
+| `POST` | `/api/workorders/{id}/unassign` | Unassign the current technician. |
+| `DELETE` | `/api/workorders/{id}` | Delete a work order. |
+
+Work-order status values: `Open`, `InProgress`, `Completed`, and `Cancelled`. Priority values: `Low`, `Medium`, `High`, and `Critical`.
+
+Example create request:
+
+```json
+{
+  "title": "Replace damaged outlet",
+  "description": "Replace the outlet in conference room 3.",
+  "priority": "High",
+  "technicianId": null
+}
 ```

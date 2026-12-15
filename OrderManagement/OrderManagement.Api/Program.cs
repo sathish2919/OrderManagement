@@ -1,24 +1,15 @@
 using Microsoft.EntityFrameworkCore;
-using Scalar.AspNetCore;
-using OrderManagement.Api.Middleware;
-using OrderManagement.Application;
-using OrderManagement.Infrastructure;
+using OrderManagement.Api.Extensions;
 using OrderManagement.Infrastructure.Persistence;
+using Scalar.AspNetCore;
 
 var testConnection = args.Contains("--test-connection", StringComparer.OrdinalIgnoreCase);
 var applicationArgs = args.Where(arg => !string.Equals(arg, "--test-connection", StringComparison.OrdinalIgnoreCase)).ToArray();
 var builder = WebApplication.CreateBuilder(applicationArgs);
 
-// Add services to the container.
 
-builder.Services.AddControllers();
-builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-builder.Services.AddProblemDetails();
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-builder.Services.AddOpenApi();
-
-builder.Services.AddApplication();
-builder.Services.AddInfrastructure(builder.Configuration);
+// Encapsulate service configuration in an extension method for better organization and maintainability.
+builder.Services.ConfigureApiServices(builder.Configuration);
 
 var app = builder.Build();
 
@@ -45,9 +36,8 @@ if (app.Environment.IsDevelopment())
 
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
-
+app.UseCors(ServiceExtensions.CorsPolicy);
 app.UseAuthorization();
-
 app.MapControllers();
 
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")

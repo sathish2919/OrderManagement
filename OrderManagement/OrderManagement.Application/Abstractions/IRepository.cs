@@ -2,7 +2,7 @@
 
 namespace OrderManagement.Application.Abstractions
 {
-    public interface IRepository<T> where T : Entity
+    public interface IRepository<T> where T : AggregateRoot
     {
         Task<T?> GetByIdAsync(Guid id, CancellationToken ct = default);
         Task<T?> GetTrackedByIdAsync(Guid id, CancellationToken ct = default);
