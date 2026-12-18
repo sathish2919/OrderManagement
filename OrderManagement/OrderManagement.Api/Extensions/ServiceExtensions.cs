@@ -32,6 +32,8 @@ namespace OrderManagement.Api.Extensions
             services.ConfigureJWTAuthentication(configuration);
             services.AddAuthorization();
             services.AddCors(configuration);
+            //services.ConfigureOutputCache();
+            services.AddHybridCache();
             services.AddApplication();
             services.AddInfrastructure(configuration);
             return services;
@@ -56,6 +58,21 @@ namespace OrderManagement.Api.Extensions
                     ValidAudience = audience,
                     IssuerSigningKey = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(secretKey))
                 };
+            });
+        }
+
+        public const string TechniciansCachePolicy = "TechniciansCachePolicy";
+        public const string TechniciansCacheTag = "technicians";
+        public static void ConfigureOutputCache(this IServiceCollection services)
+        {
+            services.AddOutputCache(options =>
+            {
+                options.AddPolicy(TechniciansCachePolicy, builder => builder
+
+                    .Expire(TimeSpan.FromSeconds(30))
+                    .SetVaryByHeader("Accept")
+                    .Tag(TechniciansCacheTag)
+                );
             });
         }
     }

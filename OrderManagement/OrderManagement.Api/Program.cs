@@ -78,6 +78,7 @@ if (app.Environment.IsDevelopment())
     app.MapScalarApiReference();
 }
 
+app.UseOutputCache();
 app.UseExceptionHandler();
 app.UseHttpsRedirection();
 app.UseCors(ServiceExtensions.CorsPolicy);

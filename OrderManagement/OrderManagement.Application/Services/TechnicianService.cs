@@ -1,4 +1,5 @@
 using FluentValidation;
+using Microsoft.Extensions.Caching.Hybrid;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
 using OrderManagement.Application.Mapping;
@@ -8,7 +9,7 @@ using OrderManagement.Domain.Exceptions;
 
 namespace OrderManagement.Application.Services
 {
-    public class TechnicianService(ITechnicianRepository technicianRepository, IUnitOfWork unitOfWork, IValidator<CreateTechnicianRequest> createValidator, IValidator<UpdateTechnicianRequest> updateValidator) : ITechnicianService
+    public class TechnicianService(ITechnicianRepository technicianRepository, IUnitOfWork unitOfWork, IValidator<CreateTechnicianRequest> createValidator, IValidator<UpdateTechnicianRequest> updateValidator, HybridCache cache) : ITechnicianService
     {
         public async Task<IReadOnlyList<TechnicianResponse>> GetAllAsync(CancellationToken ct = default)
         {
@@ -16,11 +17,17 @@ namespace OrderManagement.Application.Services
             return items.Select(x => x.ToResponse()).ToList();
         }
 
-        public async Task<TechnicianResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
-        {
-            var entity = await technicianRepository.GetByIdAsync(id, ct);
-            return entity is null ? null : entity.ToResponse();
-        }
+        //public async Task<TechnicianResponse?> GetByIdAsync(Guid id, CancellationToken ct = default)
+        //{
+        //    var entity = await technicianRepository.GetByIdAsync(id, ct);
+        //    return entity is null ? null : entity.ToResponse();
+        //}
+
+        public async Task<TechnicianResponse?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
+                await cache.GetOrCreateAsync(
+                        $"technician-{id}",
+                        async token => (await technicianRepository.GetByIdAsync(id, token))?.ToResponse(),
+                        cancellationToken: ct);
 
         public async Task<PagedResult<TechnicianResponse>> GetPagedAsync(
             TechnicianQueryParameters query,

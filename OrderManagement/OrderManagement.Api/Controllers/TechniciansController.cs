@@ -1,4 +1,3 @@
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using OrderManagement.Application.Abstractions;
 using OrderManagement.Application.DTOs;
@@ -11,6 +10,7 @@ namespace OrderManagement.Api.Controllers
     [Produces("application/json")]
     public class TechniciansController(ITechnicianService technicianService) : ControllerBase
     {
+        // [OutputCache(PolicyName = ServiceExtensions.TechniciansCachePolicy)]
         [HttpGet]
         public async Task<ActionResult<IReadOnlyList<TechnicianResponse>>> GetAll(CancellationToken ct)
             => Ok(await technicianService.GetAllAsync(ct));
@@ -24,6 +24,7 @@ namespace OrderManagement.Api.Controllers
             return item is null ? NotFound() : Ok(item);
         }
 
+        // [OutputCache(PolicyName = ServiceExtensions.TechniciansCachePolicy)]
         [HttpGet("paged")]
         public async Task<ActionResult<PagedResult<TechnicianResponse>>> GetPaged(
             [FromQuery] TechnicianQueryParameters query,
@@ -62,9 +63,13 @@ namespace OrderManagement.Api.Controllers
             return updated is null ? NotFound() : Ok(updated);
         }
 
-        [Authorize(Roles = "Admin")]
+        //[Authorize(Roles = "Admin")]
         [HttpDelete("{id:guid}")]
         public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
-            => await technicianService.DeleteAsync(id, ct) ? NoContent() : NotFound();
+        {
+            //Output Cache using IOutputCache interface injected into the controller constructor. This is used to evict the cache for the technicians when a technician is deleted.
+            //await outputCache.EvictByTagAsync(ServiceExtensions.TechniciansCacheTag, ct);
+            return await technicianService.DeleteAsync(id, ct) ? NoContent() : NotFound();
+        }
     }
 }
